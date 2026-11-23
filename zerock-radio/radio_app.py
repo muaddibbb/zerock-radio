@@ -1603,7 +1603,8 @@ def _get_podbean_media_url(podbean_permalink: str) -> str:
     return None
 
 
-def _get_latest_podbean_episode_for_show(show_name: str, random_choice: bool = False) -> tuple:
+def _get_latest_podbean_episode_for_show(show_name: str, random_choice: bool = False,
+                                         broadcaster: str = '') -> tuple:
     """Search Podbean for episode(s) whose title contains show_name.
     Searches up to 300 episodes with NO recency filter — so old episodes are found too.
 
@@ -1634,6 +1635,10 @@ def _get_latest_podbean_episode_for_show(show_name: str, random_choice: bool = F
             for ep in episodes:
                 title = ep.get('title', '')
                 if name_lower in title.lower():
+                    # Shows that several hosts share (e.g. זה רוק פורטה) must only
+                    # replay an episode of the SAME host (2026-11-23).
+                    if broadcaster and broadcaster.strip().lower() not in title.lower():
+                        continue
                     media_url = ep.get('media_url')
                     if media_url:
                         if not random_choice:
@@ -2553,9 +2558,13 @@ def _fetch_and_schedule_auto_rerun(show_cfg, broadcast_dt, placeholder_id):
         # Search Podbean directly for a past episode of this show. random_choice=True
         # picks uniformly among ALL matches (not just the latest) so a missed upload
         # doesn't always replay the same episode — searches up to 300 episodes total.
-        media_url, ep_title = _get_latest_podbean_episode_for_show(show_name, random_choice=True)
+        _shared = sum(1 for _c in SHOW_SCHEDULE if _c['name'] == show_name) > 1
+        _host_filter = broadcaster if (_shared and broadcaster) else ''
+        media_url, ep_title = _get_latest_podbean_episode_for_show(
+            show_name, random_choice=True, broadcaster=_host_filter)
         if not media_url:
-            raise Exception(f"No Podbean episodes found for '{show_name}'")
+            raise Exception(f"No Podbean episodes found for '{show_name}'"
+                            + (f" by '{_host_filter}'" if _host_filter else ''))
         ep_title = ep_title or show_name
 
         # Download the MP3 to NAS_TEMP
@@ -4591,11 +4600,35 @@ def _listener_stats_collector():
                 _uri = _on_air.get('uri', '')
                 _bn  = os.path.splitext(os.path.basename(_uri))[0].lower() if _uri else ''
                 show_name = None
-                for _sc in SHOW_SCHEDULE:
-                    if _sc['key'].lower() in _bn:
-                        _bc = (_sc.get('broadcaster') or '').strip()
-                        show_name = f"{_sc['name']} — {_bc}" if _bc else _sc['name']
-                        break
+                # 1a. (2026-11-23) Exact file match against the schedule entry that owns
+                #     this audio file: its show_key/broadcaster are authoritative. The old
+                #     substring match alone labelled every file containing "forte" (Roy's
+                #     upload, autorerun_forte_tal_*) as the first 'forte' config = Ahiad.
+                try:
+                    _fn = os.path.basename(_uri) if _uri else ''
+                    _own = None
+                    if _fn:
+                        for _s in load_schedule():
+                            _fps = (os.path.basename(_s.get('file_path') or ''),
+                                    os.path.basename(_s.get('nas_path') or ''))
+                            if _fn in _fps and _s.get('triggered_at'):
+                                if _own is None or _s['triggered_at'] > _own['triggered_at']:
+                                    _own = _s
+                    if _own:
+                        _cfg = next((c for c in SHOW_SCHEDULE if c['key'] == _own.get('show_key')), None)
+                        if _cfg:
+                            _bc = ((_own.get('broadcaster') or '').strip()
+                                   or _resolve_broadcaster(_cfg).strip())
+                            show_name = f"{_cfg['name']} — {_bc}" if _bc else _cfg['name']
+                except Exception:
+                    show_name = None
+                # 1b. Key-in-filename fallback: longest key wins ('forte_tal' beats 'forte')
+                if not show_name:
+                    for _sc in sorted(SHOW_SCHEDULE, key=lambda c: -len(c['key'])):
+                        if _sc['key'].lower() in _bn:
+                            _bc = (_sc.get('broadcaster') or '').strip()
+                            show_name = f"{_sc['name']} — {_bc}" if _bc else _sc['name']
+                            break
                 # 2. Fallback: find the most recently triggered schedule entry (covers
                 #    ערב של אלבומים and other shows whose track files lack the show key)
                 if not show_name:
