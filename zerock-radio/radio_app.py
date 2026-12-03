@@ -4970,7 +4970,7 @@ _SHOW_DURATIONS_H = {
     'san_patrock_rivka': 1, 'time_warp': 1, 'breakdown': 1, 'singles': 1,
     'haachot': 1, 'on_the_mend': 1, 'shabi': 1, 'forte': 1,
     'beat_on': 1, 'stage_dive': 1, 'erev_albumim': 7, 'matzad_harok': 2,
-    'forte_tal': 1, 'forte_roy': 1, 'forte_eran': 1, 'rakevet_laila': 2, 'od_yom': 1, 'ptzaim_haludim': 1,
+    'forte_tal': 1, 'forte_roy': 1, 'forte_eran': 1, 'rakevet_laila': 1.5, 'od_yom': 1, 'ptzaim_haludim': 1,
 }
 
 # Broadcaster display prefix rules
