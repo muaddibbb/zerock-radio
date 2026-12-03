@@ -5835,7 +5835,9 @@ def _sync_wp_board(force=False):
                     # card from the board payload, ahead of the "full schedule" button.
                     'var _bt=document.querySelector(".hp-button-schedule");'
                     'if(_bt){[".hp-live-now",".hp-next-show-title",".hp-next-show"].forEach(function(s){'
-                    'if(!document.querySelector(s)){var n=d.querySelector(s);if(n)_bt.parentNode.insertBefore(n.cloneNode(true),_bt);}});}'
+                    'if(!document.querySelector(s)){var n=d.querySelector(s);if(n){n=n.cloneNode(true);'
+                    'if(s!==".hp-next-show-title"&&!n.querySelector("img")){var l=document.createElement("div");l.className="hp-left";l.appendChild(document.createElement("img"));n.insertBefore(l,n.firstChild);}'
+                    '_bt.parentNode.insertBefore(n,_bt);}}});}'
                     'function p(s){var a=d.querySelector(s),b=document.querySelector(s);if(a&&b)b.textContent=a.textContent.trim();}'
                     'p(".hp-live-now .hp-show-name");p(".hp-live-now .hp-show-text");p(".hp-live-now .hp-show-time");'
                     'p(".hp-next-show .hp-show-name");p(".hp-next-show .hp-show-text");p(".hp-next-show .hp-show-time");'
