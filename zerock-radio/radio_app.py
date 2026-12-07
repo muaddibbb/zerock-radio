@@ -1604,7 +1604,8 @@ def _get_podbean_media_url(podbean_permalink: str) -> str:
 
 
 def _get_latest_podbean_episode_for_show(show_name: str, random_choice: bool = False,
-                                         broadcaster: str = '') -> tuple:
+                                         broadcaster: str = '', max_scan: int = 300,
+                                         return_all: bool = False) -> tuple:
     """Search Podbean for episode(s) whose title contains show_name.
     Searches up to 300 episodes with NO recency filter — so old episodes are found too.
 
@@ -1623,7 +1624,7 @@ def _get_latest_podbean_episode_for_show(show_name: str, random_choice: bool = F
     name_lower = show_name.strip().lower()
     matches = []
     try:
-        for offset in range(0, 300, 20):
+        for offset in range(0, max_scan, 20):
             resp = _requests.get(
                 'https://api.podbean.com/v1/episodes',
                 params={'access_token': token, 'limit': 20, 'offset': offset},
@@ -1641,19 +1642,109 @@ def _get_latest_podbean_episode_for_show(show_name: str, random_choice: bool = F
                         continue
                     media_url = ep.get('media_url')
                     if media_url:
-                        if not random_choice:
+                        if not random_choice and not return_all:
                             print(f"[Podbean] Found episode for '{show_name}': {title}", flush=True)
                             return media_url, title
                         matches.append((media_url, title))
     except Exception as e:
         print(f"[Podbean] episode lookup error for '{show_name}': {e}", flush=True)
+        if return_all:
+            return matches
         return None, None
+    if return_all:
+        return matches
     if random_choice and matches:
         media_url, title = random.choice(matches)
         print(f"[Podbean] Randomly picked 1 of {len(matches)} past episodes for "
               f"'{show_name}': {title}", flush=True)
         return media_url, title
     return None, None
+
+
+AUTORERUN_RECENT_FILE = f"{RADIO_DIR}/autorerun_recent.json"
+_AUTORERUN_AVOID_LAST = 3   # never repeat any of the last N auto-rerun picks of a show (if the pool allows)
+
+def _ep_key(url: str) -> str:
+    """Stable identity of an episode file: last path segment of its media URL, lowercased."""
+    return (url or '').split('?')[0].rstrip('/').rsplit('/', 1)[-1].lower()
+
+def _wp_episode_pool(show_cfg, broadcaster_filter: str = '') -> list:
+    """Every published WP episode of this show (by Show term) that has a Podbean media link.
+    Catches episodes whose Podbean title does not contain the show name, or that are
+    older than the Podbean scan window. Returns [(media_url, title), ...]."""
+    import base64
+    if not WP_USERNAME or not WP_APP_PASS:
+        return []
+    try:
+        term = int(show_cfg.get('wp_show_id') or _WP_SHOW_IDS.get(show_cfg['name']) or 0)
+    except (TypeError, ValueError):
+        term = 0
+    if not term:
+        return []
+    creds = base64.b64encode(f"{WP_USERNAME}:{WP_APP_PASS}".encode()).decode()
+    out = []
+    try:
+        for page in range(1, 6):
+            r = _requests.get(f"{WP_URL.rstrip('/')}/wp-json/wp/v2/episodes",
+                              params={'shows': term, 'per_page': 100, 'page': page,
+                                      'status': 'publish', 'context': 'edit'},
+                              headers={'Authorization': f'Basic {creds}'}, timeout=30)
+            if r.status_code != 200:
+                break
+            rows = r.json()
+            if not rows:
+                break
+            for e in rows:
+                url = ((e.get('meta') or {}).get('podbean_link') or '').strip()
+                title = ((e.get('title') or {}).get('raw') or (e.get('title') or {}).get('rendered') or '')
+                if not url.lower().startswith('http') or '.mp3' not in url.lower():
+                    continue
+                if broadcaster_filter and broadcaster_filter.strip().lower() not in title.lower():
+                    continue
+                out.append((url, title))
+            if len(rows) < 100:
+                break
+    except Exception as e:
+        print(f"[AutoRerun] WP episode pool error for '{show_cfg['name']}': {e}", flush=True)
+    return out
+
+def _pick_rerun_episode(show_cfg, broadcaster_filter: str = '') -> tuple:
+    """Pick a past episode for an unfilled slot of ANY show: uniformly at random from the
+    union of Podbean title matches and the show's WP episodes, excluding the last few picks
+    for this show so the same episode is not replayed week after week.
+    Returns (media_url, title, pool_size) or (None, None, 0)."""
+    show_name, show_key = show_cfg['name'], show_cfg['key']
+    pool = {}
+    for url, title in _get_latest_podbean_episode_for_show(
+            show_name, broadcaster=broadcaster_filter, max_scan=600, return_all=True):
+        pool.setdefault(_ep_key(url), (url, title))
+    for url, title in _wp_episode_pool(show_cfg, broadcaster_filter):
+        pool.setdefault(_ep_key(url), (url, title))
+    if not pool:
+        return None, None, 0
+    try:
+        recent = json.load(open(AUTORERUN_RECENT_FILE)).get(show_key, [])
+    except Exception:
+        recent = []
+    avoid = set(recent[-_AUTORERUN_AVOID_LAST:]) if len(pool) > 1 else set()
+    if len(avoid) >= len(pool):                      # pool smaller than the memory: only avoid the very last
+        avoid = set(recent[-1:])
+    choices = [v for k, v in pool.items() if k not in avoid] or list(pool.values())
+    url, title = random.choice(choices)
+    try:
+        try:
+            allr = json.load(open(AUTORERUN_RECENT_FILE))
+        except Exception:
+            allr = {}
+        allr[show_key] = (recent + [_ep_key(url)])[-10:]
+        tmp = AUTORERUN_RECENT_FILE + '.tmp'
+        json.dump(allr, open(tmp, 'w'))
+        os.replace(tmp, AUTORERUN_RECENT_FILE)
+    except Exception as e:
+        print(f"[AutoRerun] could not record recent pick: {e}", flush=True)
+    print(f"[AutoRerun] '{show_name}': picked '{title}' at random from {len(pool)} past episodes "
+          f"(excluded {len(avoid)} recent)", flush=True)
+    return url, title, len(pool)
 
 
 def _create_wp_post_direct(show) -> tuple:
@@ -2560,8 +2651,7 @@ def _fetch_and_schedule_auto_rerun(show_cfg, broadcast_dt, placeholder_id):
         # doesn't always replay the same episode — searches up to 300 episodes total.
         _shared = sum(1 for _c in SHOW_SCHEDULE if _c['name'] == show_name) > 1
         _host_filter = broadcaster if (_shared and broadcaster) else ''
-        media_url, ep_title = _get_latest_podbean_episode_for_show(
-            show_name, random_choice=True, broadcaster=_host_filter)
+        media_url, ep_title, _pool_n = _pick_rerun_episode(show_cfg, _host_filter)
         if not media_url:
             raise Exception(f"No Podbean episodes found for '{show_name}'"
                             + (f" by '{_host_filter}'" if _host_filter else ''))
