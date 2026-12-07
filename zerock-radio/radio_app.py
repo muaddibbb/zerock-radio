@@ -1695,7 +1695,8 @@ def _wp_episode_pool(show_cfg, broadcaster_filter: str = '') -> list:
             if not rows:
                 break
             for e in rows:
-                url = ((e.get('meta') or {}).get('podbean_link') or '').strip()
+                url = (((e.get('acf') or {}).get('podbean_link') if isinstance(e.get('acf'), dict) else '')
+                       or (e.get('meta') or {}).get('podbean_link') or '').strip()
                 title = ((e.get('title') or {}).get('raw') or (e.get('title') or {}).get('rendered') or '')
                 if not url.lower().startswith('http') or '.mp3' not in url.lower():
                     continue
