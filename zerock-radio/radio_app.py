@@ -1773,13 +1773,7 @@ def _create_wp_post_direct(show) -> tuple:
         fmt_date   = f"{d}/{m}/{y[2:]}"                  # DD/MM/YY for title
         episode_num      = show.get('episode_num', '')
         episode_subtitle = show.get('episode_subtitle', '')
-        parts = [show_name]
-        if episode_num:
-            parts.append(episode_num)
-        if episode_subtitle:
-            parts.append(f"- {episode_subtitle}")
-        parts.append(f"- {broadcaster} {fmt_date}")
-        title = ' '.join(p for p in parts if p)
+        title = _compose_episode_title(show_name, episode_num, episode_subtitle, broadcaster, fmt_date, show.get('season', ''))
 
         playlist = show.get('description', '')
         content  = '\n'.join([
@@ -1882,9 +1876,29 @@ def _create_wp_post_direct(show) -> tuple:
         return False, None
 
 
+# Shows whose titles carry a season: "<name> - עונה S פרק E - <broadcaster> DD/MM/YY"
+_SEASON_SHOWS = {'rakevet_laila': '4', 'ptzaim_haludim': '1'}   # key -> default season shown in the upload form
+
+def _compose_episode_title(show_name, episode_num='', episode_subtitle='', broadcaster='', fmt_date='', season=''):
+    season = str(season or '').strip()
+    episode_num = str(episode_num or '').strip()
+    if season:
+        head = f"{show_name} - עונה {season}"
+        if episode_num:
+            head += f" פרק {episode_num}"
+        parts = [head]
+    else:
+        parts = [show_name]
+        if episode_num:
+            parts.append(episode_num)
+    if episode_subtitle:
+        parts.append(f"- {episode_subtitle}")
+    parts.append(f"- {broadcaster} {fmt_date}" if broadcaster else f"- {fmt_date}")
+    return ' '.join(p for p in parts if p)
+
 def _verify_and_fix_wp_post(wp_post_id: int, show_name: str, broadcast_dt, podbean_url: str = '',
                              episode_subtitle: str = '', broadcaster: str = '',
-                             episode_num: str = '') -> bool:
+                             episode_num: str = '', season: str = '') -> bool:
     """Check a WP episode post for missing required fields and auto-fix what we can.
     Returns True if all fields OK (or fixed), False if anything remains broken."""
     import base64 as _b64_v
@@ -1965,22 +1979,14 @@ def _verify_and_fix_wp_post(wp_post_id: int, show_name: str, broadcast_dt, podbe
             else:
                 issues.append('podbean_link MISSING (Podbean lookup failed)')
 
-        # ── 7. title — rebuild if episode_subtitle is set but missing from title ──
-        if episode_subtitle and broadcast_dt:
-            _bcast_str    = show_name  # start
-            _ep_broadcaster = broadcaster
-            _ep_num         = episode_num
+        # ── 7. title — rebuild if episode_subtitle is set but missing from title, or a season is set but missing ──
+        if (episode_subtitle or season) and broadcast_dt:
             _fmt_date       = broadcast_dt.strftime('%d/%m/%y')
-            _parts = [show_name]
-            if _ep_num:      _parts.append(_ep_num)
-            if episode_subtitle: _parts.append(f"- {episode_subtitle}")
-            if _ep_broadcaster:  _parts.append(f"- {_ep_broadcaster} {_fmt_date}")
-            else:                _parts.append(f"- {_fmt_date}")
-            _expected_title = ' '.join(p for p in _parts if p)
+            _expected_title = _compose_episode_title(show_name, episode_num, episode_subtitle, broadcaster, _fmt_date, season)
             _current_title  = (post.get('title') or {}).get('raw', '')
-            if episode_subtitle not in _current_title:
+            if (episode_subtitle and episode_subtitle not in _current_title) or (season and 'עונה' not in _current_title):
                 fixes['title'] = _expected_title
-                issues.append(f'title updated with subtitle')
+                issues.append(f'title updated with subtitle/season')
 
         # ── 8. slug — set canonical prefix-DDMMYY if it looks wrong ─────────────
         if broadcast_dt:
@@ -2265,6 +2271,7 @@ def _upload_and_mark_done(show_id):
                         _verify_subtitle     = s.get('episode_subtitle', '')
                         _verify_broadcaster  = s.get('broadcaster') or (_scfg_v.get('broadcaster', '') if _scfg_v else '')
                         _verify_ep_num       = s.get('episode_num', '')
+                        _verify_season       = s.get('season', '')
                         _wa_show = show
                         def _run_verify():
                             time.sleep(60)
@@ -2279,6 +2286,7 @@ def _upload_and_mark_done(show_id):
                                     episode_subtitle=_verify_subtitle,
                                     broadcaster=_verify_broadcaster,
                                     episode_num=_verify_ep_num,
+                                    season=_verify_season,
                                 )
                                 if _verified:
                                     break
@@ -2328,13 +2336,7 @@ def _make_show_title(show, broadcast_dt=None):
     fmt_date    = broadcast_dt.strftime('%d/%m/%y')   # DD/MM/YY
     episode_num      = show.get('episode_num', '')
     episode_subtitle = show.get('episode_subtitle', '')
-    parts = [show_name]
-    if episode_num:
-        parts.append(episode_num)
-    if episode_subtitle:
-        parts.append(f"- {episode_subtitle}")
-    parts.append(f"- {broadcaster} {fmt_date}")
-    return ' '.join(p for p in parts if p)
+    return _compose_episode_title(show_name, episode_num, episode_subtitle, broadcaster, fmt_date, show.get('season', ''))
 
 
 def _update_wp_title(wp_post_id, new_title):
@@ -4215,6 +4217,7 @@ def show_upload_page(slug):
     rerun_dt     = _calc_rerun_dt(broadcast_dt, show_cfg)  if broadcast_dt else None
     return render_template('show_form.html',
         show      = show_cfg,
+        season_default = _SEASON_SHOWS.get(show_cfg['key'], ''),
         label     = _show_label(show_cfg),
         broadcast = broadcast_dt.isoformat() if broadcast_dt else None,
         upload    = upload_dt.isoformat()    if upload_dt    else None,
@@ -6020,6 +6023,7 @@ def api_add_show():
         mode = 'queue_to_broadcast'
     episode_num           = request.form.get('episode_num', '').strip()
     episode_subtitle      = request.form.get('episode_subtitle', '').strip()
+    season                = request.form.get('season', '').strip() if show_key in _SEASON_SHOWS else ''
     description           = request.form.get('description', '').strip()
     manual_schedule       = request.form.get('manual_schedule', '') == 'on'
     manual_broadcast_time = request.form.get('manual_broadcast_time', '').strip()
@@ -6215,6 +6219,7 @@ def api_add_show():
         'mode':           mode,
         'episode_num':      episode_num,
         'episode_subtitle': episode_subtitle,
+        'season':           season,
         'description':      description,
         'scheduled_time': broadcast_dt.isoformat(),
         'upload_time':    upload_dt.isoformat() if upload_dt else None,
