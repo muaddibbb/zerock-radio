@@ -637,10 +637,10 @@ document.getElementById('uploadForm').addEventListener('submit', async (e) => {
   btn.disabled = true;
   btn.textContent = 'שולח…';
   let submitted = false;
+  _upProgress(0, 0, 0, true);
   try {
     const data = new FormData(e.target);
-    const r    = await fetch('/api/schedule', { method: 'POST', body: data });
-    const j    = await r.json();
+    const j    = await uploadWithProgress('/api/schedule', data);
     if (j.success || j.ok) {
       submitted = true;
       const s          = j.show || {};
@@ -671,12 +671,57 @@ document.getElementById('uploadForm').addEventListener('submit', async (e) => {
   } catch (err) {
     toast('שגיאת רשת: ' + err.message, 'err');
   } finally {
+    _upProgress(0, 0, 0, false);
     if (!submitted) {
       btn.disabled = false;
       btn.textContent = '📤 שלח תוכנית';
     }
   }
 });
+
+
+// ── Upload progress bar (XHR so we can see bytes sent) ─────────────────────
+function _upProgress(loaded, total, speed, show) {
+  let box = document.getElementById('upProgress');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'upProgress';
+    box.style.cssText = 'display:none;margin:14px 0;direction:rtl';
+    box.innerHTML = '<div style="background:#2a2a2a;border-radius:8px;overflow:hidden;height:16px"><div id="upBar" style="height:100%;width:0;background:#5a5ae0;transition:width .2s"></div></div><div id="upTxt" style="font-size:.85rem;margin-top:6px;color:#bbb"></div>';
+    const b = document.getElementById('submitBtn');
+    b.parentNode.insertBefore(box, b);
+  }
+  box.style.display = show ? 'block' : 'none';
+  if (!show) return;
+  const mb = n => (n / 1048576).toFixed(1);
+  const pct = total ? Math.min(100, Math.round(loaded * 100 / total)) : 0;
+  document.getElementById('upBar').style.width = pct + '%';
+  document.getElementById('upTxt').textContent = total
+    ? `מעלה… ${pct}%  (${mb(loaded)} / ${mb(total)} MB)` + (speed ? `  •  ${(speed / 1048576).toFixed(1)} MB/s` : '') + (pct >= 100 ? '  •  מעבד בשרת…' : '  •  נא לא לסגור את הדף')
+    : 'מתחיל…';
+}
+
+function uploadWithProgress(url, formData) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const t0 = Date.now();
+    let lastLoaded = 0;
+    xhr.open('POST', url);
+    xhr.upload.onprogress = ev => {
+      if (!ev.lengthComputable) return;
+      lastLoaded = ev.loaded;
+      const secs = (Date.now() - t0) / 1000;
+      _upProgress(ev.loaded, ev.total, secs > 0.5 ? ev.loaded / secs : 0, true);
+    };
+    xhr.onload = () => {
+      try { resolve(JSON.parse(xhr.responseText)); }
+      catch (e) { reject(new Error('תשובה לא תקינה מהשרת (' + xhr.status + ')')); }
+    };
+    xhr.onerror = () => reject(new Error('החיבור נותק אחרי ' + (lastLoaded / 1048576).toFixed(1) + ' MB'));
+    xhr.ontimeout = () => reject(new Error('פג הזמן'));
+    xhr.send(formData);
+  });
+}
 
 {% if show.key == 'erev_albumim' %}
 // ── Cover grid tool ────────────────────────────────────────────────────────
