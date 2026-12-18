@@ -7342,7 +7342,7 @@ def _send_erev_albumim_albums_email(booking):
 
 
 def _send_erev_albumim_wa(booking):
-    """Send Friday 12:00 WhatsApp with broadcaster name + album list."""
+    """Send Friday 09:00 WhatsApp with broadcaster name + album list."""
     try:
         name   = booking.get('name', '')
         date_s = booking.get('date', '')
@@ -7375,14 +7375,14 @@ def _send_erev_albumim_wa(booking):
 
 
 def _erev_albumim_wa_loop():
-    """Background thread: on Fridays between 12:00–12:59, send WhatsApp for bookings
+    """Background thread: on Fridays from 09:00 (moved from 12:00, owner request 2026-12-18), send WhatsApp for bookings
     that have albums but haven't had the WA sent yet."""
     time.sleep(35)
     while True:
         try:
             now = datetime.now()
-            # Only act on Friday (weekday=4) between 12:00 and 12:59
-            if now.weekday() == 4 and now.hour == 12:
+            # Only act on Friday (weekday=4) from 09:00 on; wa_sent_at prevents repeats
+            if now.weekday() == 4 and now.hour >= 9:
                 today_str = now.strftime('%Y-%m-%d')
                 with _ea_bookings_lock:
                     bookings = _load_erev_albumim_bookings()
@@ -7913,10 +7913,10 @@ def api_erev_albumim_set_albums(date):
     # Email the chosen list to the station inbox
     threading.Thread(target=_send_erev_albumim_albums_email, args=(_b_copy,), daemon=True).start()
 
-    # If today IS the show date and already past 12:00 on Friday → send immediately
+    # If today IS the show date and already past 09:00 on Friday → send immediately
     now = datetime.now()
     today_str = now.strftime('%Y-%m-%d')
-    if date == today_str and now.weekday() == 4 and now.hour >= 12:
+    if date == today_str and now.weekday() == 4 and now.hour >= 9:
         def _send_now():
             with _ea_bookings_lock:
                 bks = _load_erev_albumim_bookings()
