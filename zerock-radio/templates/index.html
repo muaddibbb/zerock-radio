@@ -3498,8 +3498,7 @@ document.getElementById('scheduleForm').addEventListener('submit', async (e) => 
   btn.textContent = 'Uploading…';
   try {
     const data = new FormData(e.target);
-    const r = await fetch('/api/schedule', { method: 'POST', body: data });
-    const j = await r.json();
+    const j = await uploadWithProgress('/api/schedule', data, pct => { btn.textContent = pct; });
     if (j.success) {
       const s = j.show;
       const bcast = new Date(s.scheduled_time);
@@ -3602,14 +3601,38 @@ async function skipTrack() {
   } catch { toast('Error', 'err'); }
 }
 
+// Upload with a live progress readout (XHR): cb(text) gets e.g. "Uploading… 42% (120/300 MB)"
+function uploadWithProgress(url, formData, cb) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const t0 = Date.now();
+    let last = 0, lastCb = 0;
+    xhr.open('POST', url);
+    xhr.upload.onprogress = ev => {
+      if (!ev.lengthComputable) return;
+      last = ev.loaded;
+      const now = Date.now();
+      if (cb && now - lastCb > 400) {
+        lastCb = now;
+        const mb = n => (n / 1048576).toFixed(1);
+        const secs = (now - t0) / 1000;
+        const pct = Math.min(100, Math.round(ev.loaded * 100 / ev.total));
+        cb(`Uploading… ${pct}% (${mb(ev.loaded)}/${mb(ev.total)} MB` + (secs > 0.5 ? `, ${(ev.loaded / secs / 1048576).toFixed(1)} MB/s` : '') + ')' + (pct >= 100 ? ' – processing…' : ''));
+      }
+    };
+    xhr.onload = () => { try { resolve(JSON.parse(xhr.responseText)); } catch (e) { reject(new Error('Bad server response (' + xhr.status + ')')); } };
+    xhr.onerror = () => reject(new Error('Connection dropped after ' + (last / 1048576).toFixed(1) + ' MB'));
+    xhr.send(formData);
+  });
+}
+
 async function playNow() {
   const file = document.getElementById('playNowFile').files[0];
   if (!file) { toast('Select a file first', 'err'); return; }
   const fd = new FormData();
   fd.append('file', file);
   try {
-    const r = await fetch('/api/play-now', { method: 'POST', body: fd });
-    const j = await r.json();
+    const j = await uploadWithProgress('/api/play-now', fd, txt => toast(txt, 'ok'));
     if (j.success) { toast('Playing now!', 'ok'); document.getElementById('playNowFile').value = ''; }
     else { toast('Error: ' + j.error, 'err'); }
   } catch { toast('Upload error', 'err'); }
