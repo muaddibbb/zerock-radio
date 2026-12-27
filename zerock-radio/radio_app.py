@@ -359,7 +359,7 @@ def _inject_kupernet_footer(resp):
 SHOW_SCHEDULE = [
     {'key': 'al_harocker',          'name': 'על הרוקר',           'broadcaster': '',              'day': None, 'time': '07:00', 'upload_time': '08:00', 'rerun_days_offset': None, 'rerun_time': None,  'wp_show_id': ''},
     {'key': 'rocktrip',             'name': 'RockTrip',            'broadcaster': 'אלעד אביגן',   'day': 3,    'time': '09:00', 'upload_time': '10:00', 'rerun_days_offset': 3,    'rerun_time': '14:00','wp_show_id': ''},   # rerun moved Sun 08:00 -> 14:00 (owner request 2026-11-10)
-    {'key': 'zifim',                'name': 'נגד כיוון הזיפים',   'broadcaster': 'אחיעד לוק',    'day': 6,    'time': '10:00', 'upload_time': '12:00', 'rerun_days_offset': 2,    'rerun_time': '11:00','wp_show_id': ''},
+    {'key': 'zifim',                'name': 'נגד כיוון הזיפים',   'broadcaster': 'אחיעד לוק',    'day': 1,    'time': '11:00', 'upload_time': '13:00', 'rerun_days_offset': 5,    'rerun_time': '10:00','wp_show_id': ''},   # moved Sun 10:00 -> Tue 11:00 (rerun Tue 11:00 -> following Sun 10:00) 2026-12-27
     {'key': 'black_parade',         'name': 'Black Parade',        'broadcaster': 'מתן בכור',     'day': 6,    'time': '13:00', 'upload_time': '14:00', 'rerun_days_offset': 3,    'rerun_time': '10:00','wp_show_id': ''},
     {'key': 'pascal',               'name': 'אני לא בפסקול',      'broadcaster': 'שיר אסולין',   'day': 6,    'time': '17:00', 'upload_time': '19:00', 'rerun_days_offset': 3,    'rerun_time': '14:00','wp_show_id': ''},
     {'key': 'patrock_laila_eliran', 'name': 'פטרוק לילה',         'broadcaster': 'אלירן קטנוב',  'day': 1,    'time': '19:00', 'upload_time': '20:00', 'rerun_days_offset': 4,    'rerun_time': '12:00','wp_show_id': ''},
