@@ -384,6 +384,41 @@
   </div>
   {% endif %}
 
+  <!-- Edit the show uploaded this week -->
+  {% if show.day is not none %}
+  <div id="editWeekBox" style="margin-bottom:18px">
+    <button type="button" class="btn" id="editWeekBtn" disabled
+      style="width:100%;background:var(--surface2);border:1px solid var(--border);color:var(--text)">ערוך תוכנית שהעליתי השבוע</button>
+    <div id="editWeekHint" style="font-size:0.78rem;color:var(--text-muted);margin-top:6px;text-align:center"></div>
+    <form id="editPanel" enctype="multipart/form-data" style="display:none;margin-top:12px;padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--surface2)">
+      <div id="editInfo" style="font-size:0.85rem;line-height:1.7;margin-bottom:12px"></div>
+      {% if show.key in ['erev_albumim', 'matzad_harok', 'al_harocker'] %}
+      <div class="form-group"><label>{{ 'עורך התוכנית' if show.key == 'erev_albumim' else 'מגיש/ת' }}</label>
+        <input type="text" name="broadcaster" style="direction:rtl"></div>
+      {% endif %}
+      {% if season_default %}
+      <div class="form-group"><label>עונה</label><input type="number" name="season" min="1" step="1" style="direction:ltr"></div>
+      {% endif %}
+      {% if show.key not in ['forte', 'forte_tal', 'forte_roy', 'forte_eran'] %}
+      <div class="form-group"><label>מספר פרק</label><input type="number" name="episode_num" min="1" step="1" style="direction:ltr"></div>
+      {% endif %}
+      {% if show.key in ['shabi', 'beat_on'] %}
+      <div class="form-group"><label>{{ 'נושא הפרק' if show.key == 'beat_on' else 'תיאור התוכנית' }}</label>
+        <input type="text" name="episode_subtitle" style="direction:rtl"></div>
+      {% endif %}
+      <div class="form-group"><label>רשימת שירים / הערות</label><textarea name="description" rows="4"></textarea></div>
+      <div class="form-group" id="editFileGroup"><label>החלפת קובץ אודיו <span style="color:var(--text-muted);font-weight:normal;text-transform:none">(השאירו ריק כדי להשתמש בקובץ שכבר הועלה)</span></label>
+        <input type="file" name="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac">
+        <div id="editCurFile" style="font-size:0.75rem;color:var(--text-muted);margin-top:4px"></div></div>
+      <div id="editProg" style="display:none;font-size:0.82rem;margin-bottom:8px;color:var(--text-muted)"></div>
+      <div style="display:flex;gap:8px">
+        <button type="submit" class="btn" id="editSaveBtn" style="flex:1">💾 שמור שינויים</button>
+        <button type="button" class="btn" id="editCancelBtn" style="background:var(--surface);border:1px solid var(--border);color:var(--text)">ביטול</button>
+      </div>
+    </form>
+  </div>
+  {% endif %}
+
   <!-- Upload form -->
   <form id="uploadForm" enctype="multipart/form-data">
     <input type="hidden" name="show_key" value="{{ show.key }}">
@@ -701,7 +736,7 @@ function _upProgress(loaded, total, speed, show) {
     : 'מתחיל…';
 }
 
-function uploadWithProgress(url, formData) {
+function uploadWithProgress(url, formData, onProg) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const t0 = Date.now();
@@ -711,7 +746,8 @@ function uploadWithProgress(url, formData) {
       if (!ev.lengthComputable) return;
       lastLoaded = ev.loaded;
       const secs = (Date.now() - t0) / 1000;
-      _upProgress(ev.loaded, ev.total, secs > 0.5 ? ev.loaded / secs : 0, true);
+      const _sp = secs > 0.5 ? ev.loaded / secs : 0;
+      if (onProg) onProg(ev.loaded, ev.total, _sp); else _upProgress(ev.loaded, ev.total, _sp, true);
     };
     xhr.onload = () => {
       try { resolve(JSON.parse(xhr.responseText)); }
@@ -722,6 +758,61 @@ function uploadWithProgress(url, formData) {
     xhr.send(formData);
   });
 }
+
+
+// ── Edit the show uploaded this week ────────────────────────────────────────
+(function () {
+  const btn = document.getElementById('editWeekBtn');
+  if (!btn) return;
+  const panel = document.getElementById('editPanel'), hint = document.getElementById('editWeekHint');
+  let cur = null;
+  const fmt = iso => new Date(iso).toLocaleString('he-IL', {weekday:'long', day:'numeric', month:'numeric', hour:'2-digit', minute:'2-digit'});
+  async function load() {
+    try {
+      const j = await (await fetch('/api/show-edit/{{ show.key }}', {cache: 'no-store'})).json();
+      cur = j.found ? j : null;
+    } catch (e) { cur = null; }
+    if (!cur) { btn.disabled = true; hint.textContent = 'עדיין לא הועלתה תוכנית השבוע'; return; }
+    btn.disabled = !cur.editable;
+    hint.textContent = cur.editable
+      ? 'ניתן לערוך עד ' + fmt(cur.deadline) + ' (שעה לפני השידור)'
+      : cur.reason;
+    if (!cur.editable) panel.style.display = 'none';
+  }
+  btn.addEventListener('click', () => {
+    if (!cur || !cur.editable) return;
+    const f = panel.elements;
+    ['broadcaster','season','episode_num','episode_subtitle','description'].forEach(n => { if (f[n]) f[n].value = cur[n] || ''; });
+    document.getElementById('editInfo').innerHTML = '📡 תוכנית לשידור: <strong>' + fmt(cur.scheduled_time) + '</strong>';
+    document.getElementById('editFileGroup').style.display = cur.kind === 'single' && !cur.published ? '' : 'none';
+    document.getElementById('editCurFile').textContent = cur.original_name ? 'קובץ נוכחי: ' + cur.original_name : '';
+    f.file.value = '';
+    panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+  });
+  document.getElementById('editCancelBtn').addEventListener('click', () => { panel.style.display = 'none'; });
+  panel.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!cur) return;
+    const save = document.getElementById('editSaveBtn'), prog = document.getElementById('editProg');
+    save.disabled = true; save.textContent = 'שומר…';
+    try {
+      const fd = new FormData(panel);
+      if (!panel.elements.file.files.length) fd.delete('file');
+      prog.style.display = 'block';
+      const mb = n => (n / 1048576).toFixed(1);
+      const j = await uploadWithProgress('/api/show-edit/' + cur.id, fd, (l, t, sp) => {
+        prog.textContent = 'מעלה… ' + Math.round(l * 100 / t) + '% (' + mb(l) + '/' + mb(t) + ' MB)' + (l >= t ? ' – מעבד בשרת…' : '');
+      });
+      if (j.success) {
+        toast('✅ השינויים נשמרו' + (j.file_replaced ? ' (הקובץ הוחלף)' : '') + (j.wp_updated ? ' ונשלחו לאתר' : ''), 'ok');
+        panel.style.display = 'none';
+        await load();
+      } else { toast(j.error || 'שגיאה בשמירה', 'err'); }
+    } catch (err) { toast('שגיאת רשת: ' + err.message, 'err'); }
+    finally { save.disabled = false; save.textContent = '💾 שמור שינויים'; prog.style.display = 'none'; load(); }
+  });
+  load();
+})();
 
 {% if show.key == 'erev_albumim' %}
 // ── Cover grid tool ────────────────────────────────────────────────────────

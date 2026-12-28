@@ -6315,6 +6315,174 @@ def api_add_show():
     print(f"[Schedule] Queued '{name}' for {broadcast_dt.isoformat()} — {original_name}")
     return jsonify({'success': True, 'show': show})
 
+# ─── Broadcaster self-service: edit the show uploaded this week ───────────────
+SHOW_EDIT_LOCK_MINUTES = 60          # no changes within an hour of the broadcast
+_SHOW_EDIT_BROADCASTER_FIELD = {'erev_albumim', 'matzad_harok', 'al_harocker'}   # shows whose host is chosen per episode
+
+def _show_edit_kind(entry):
+    if entry.get('albums'):
+        return 'album'
+    if entry.get('playlist_paths') or entry.get('palash_paths') or entry.get('playlist_slots'):
+        return 'playlist'
+    return 'single'
+
+def _find_show_edit_entry(show_key):
+    """The upcoming (not yet aired) primary entry of this show, else the one that aired in the last 7 days."""
+    now = datetime.now()
+    upcoming, recent = None, None
+    for e in load_schedule():
+        if e.get('show_key') != show_key or e.get('is_rerun'):
+            continue
+        try:
+            t = datetime.fromisoformat(e['scheduled_time'])
+        except Exception:
+            continue
+        if t > now and not e.get('triggered'):
+            if upcoming is None or t < upcoming[0]:
+                upcoming = (t, e)
+        elif timedelta(0) <= now - t <= timedelta(days=7):
+            if recent is None or t > recent[0]:
+                recent = (t, e)
+    return upcoming or recent
+
+def _show_edit_info(entry, t):
+    now = datetime.now()
+    deadline = t - timedelta(minutes=SHOW_EDIT_LOCK_MINUTES)
+    editable = (now <= deadline) and not entry.get('triggered') and not entry.get('upload_in_progress')
+    reason = ''
+    if not editable:
+        if entry.get('upload_in_progress'):
+            reason = 'ההעלאה לספריית התוכניות מתבצעת כרגע'
+        elif now > t or entry.get('triggered'):
+            reason = 'התוכנית כבר שודרה'
+        else:
+            reason = f'לא ניתן לערוך פחות משעה לפני השידור (נעילה ב-{deadline.strftime("%d/%m %H:%M")})'
+    return {
+        'found': True, 'id': entry['id'], 'editable': editable, 'reason': reason,
+        'scheduled_time': entry['scheduled_time'], 'deadline': deadline.isoformat(),
+        'kind': _show_edit_kind(entry),
+        'episode_num': entry.get('episode_num', ''), 'episode_subtitle': entry.get('episode_subtitle', ''),
+        'season': entry.get('season', ''), 'description': entry.get('description', ''),
+        'broadcaster': entry.get('broadcaster', ''), 'original_name': entry.get('original_name', ''),
+        'published': bool(entry.get('upload_done') or entry.get('wp_post_id')),
+    }
+
+@app.route('/api/show-edit/<show_key>', methods=['GET'])
+def api_show_edit_get(show_key):
+    if not any(sc['key'] == show_key for sc in SHOW_SCHEDULE):
+        return jsonify({'found': False}), 404
+    hit = _find_show_edit_entry(show_key)
+    if not hit:
+        return jsonify({'found': False})
+    t, entry = hit
+    return jsonify(_show_edit_info(entry, t))
+
+def _wp_refresh_post_from_entry(entry):
+    """Push edited title / episode number / playlist to an already-created WP episode post."""
+    wp_id = entry.get('wp_post_id')
+    if not wp_id or not WP_USERNAME or not WP_APP_PASS:
+        return False
+    import base64 as _b64
+    hdrs = {'Authorization': 'Basic ' + _b64.b64encode(f'{WP_USERNAME}:{WP_APP_PASS}'.encode()).decode(),
+            'Content-Type': 'application/json'}
+    body = {'title': _make_show_title(entry)}
+    try:
+        r = _requests.get(f"{WP_URL}/wp-json/wp/v2/episodes/{wp_id}?context=edit", headers=hdrs, timeout=20)
+        if r.status_code == 200:
+            raw = (r.json().get('content') or {}).get('raw', '') or ''
+            marker = '<strong>Playlist:</strong>'
+            if marker in raw:
+                head = raw.split(marker)[0]
+                head = re.sub(r'(<strong>Episode:</strong>)[^\n]*', lambda m: f"{m.group(1)} {entry.get('episode_num','')}", head)
+                body['content'] = head + marker + '\n' + (entry.get('description') or '').replace('\n', '<br/>')
+        pr = _requests.post(f"{WP_URL}/wp-json/wp/v2/episodes/{wp_id}", json=body, headers=hdrs, timeout=20)
+        print(f"[ShowEdit] WP post {wp_id} refreshed: HTTP {pr.status_code}", flush=True)
+        return pr.status_code in (200, 201)
+    except Exception as e:
+        print(f"[ShowEdit] WP refresh error for post {wp_id}: {e}", flush=True)
+        return False
+
+@app.route('/api/show-edit/<show_id>', methods=['POST'])
+def api_show_edit_post(show_id):
+    """Broadcaster edits the show he uploaded: text fields + optional replacement audio file.
+    Allowed until SHOW_EDIT_LOCK_MINUTES before the broadcast. An empty file field keeps the existing audio."""
+    f_new = request.files.get('file')
+    with _schedule_lock:
+        schedule = load_schedule()
+        entry = next((e for e in schedule if e.get('id') == show_id and not e.get('is_rerun')), None)
+        if not entry:
+            return jsonify({'error': 'התוכנית לא נמצאה'}), 404
+        t = datetime.fromisoformat(entry['scheduled_time'])
+        info = _show_edit_info(entry, t)
+        if not info['editable']:
+            return jsonify({'error': info['reason'] or 'לא ניתן לערוך'}), 403
+        kind = _show_edit_kind(entry)
+        if f_new and f_new.filename:
+            if kind != 'single':
+                return jsonify({'error': 'לא ניתן להחליף כאן קבצי אלבומים/פלייליסט — העלו מחדש את התוכנית'}), 400
+            if entry.get('upload_done') or entry.get('podbean_url'):
+                return jsonify({'error': 'התוכנית כבר פורסמה — לא ניתן להחליף קובץ'}), 400
+    # Save the replacement file outside the lock (can be large)
+    new_local = new_nas = new_name = None
+    if f_new and f_new.filename:
+        safe = "".join(c if c.isalnum() or c in ' _-.' else '_' for c in f_new.filename)
+        fname = f"{int(time.time())}_{safe}"
+        new_local = os.path.join(LOCAL_TEMP, fname)
+        new_nas = os.path.join(NAS_TEMP, fname)
+        new_name = f_new.filename
+        f_new.save(new_local)
+    form = request.form
+    old_paths = set()
+    with _schedule_lock:
+        schedule = load_schedule()
+        entry = next((e for e in schedule if e.get('id') == show_id and not e.get('is_rerun')), None)
+        if not entry:
+            return jsonify({'error': 'התוכנית לא נמצאה'}), 404
+        t = datetime.fromisoformat(entry['scheduled_time'])
+        info = _show_edit_info(entry, t)
+        if not info['editable']:   # window may have closed while the file was uploading
+            if new_local and os.path.exists(new_local):
+                os.remove(new_local)
+            return jsonify({'error': info['reason'] or 'לא ניתן לערוך'}), 403
+        key = entry.get('show_key')
+        if 'episode_num' in form:      entry['episode_num'] = form.get('episode_num', '').strip()
+        if 'episode_subtitle' in form: entry['episode_subtitle'] = form.get('episode_subtitle', '').strip()
+        if 'description' in form:      entry['description'] = form.get('description', '').strip()
+        if key in _SEASON_SHOWS and 'season' in form:
+            entry['season'] = form.get('season', '').strip()
+        if key in _SHOW_EDIT_BROADCASTER_FIELD and form.get('broadcaster', '').strip():
+            entry['broadcaster'] = form.get('broadcaster', '').strip()
+        old_file, old_nas = entry.get('file_path'), entry.get('nas_path')
+        if new_local:
+            old_paths = {p for p in (old_file, old_nas) if p}
+            entry.update({'file_path': new_local, 'nas_path': new_nas, 'nas_ready': False, 'original_name': new_name})
+        entry['edited_at'] = datetime.now().isoformat()
+        # Keep this episode's rerun(s) in step: same file + same text
+        for r in schedule:
+            if r.get('is_rerun') and r.get('show_key') == key and not r.get('triggered') and \
+               ((old_file and r.get('file_path') == old_file) or (old_nas and r.get('nas_path') == old_nas)):
+                r['episode_num'] = entry.get('episode_num', '')
+                r['description'] = entry.get('description', '')
+                if new_local:
+                    r.update({'file_path': new_local, 'nas_path': new_nas, 'nas_ready': False, 'original_name': new_name})
+        save_schedule(schedule)
+        entry_copy = dict(entry)
+        still_used = set()
+        for e in schedule:
+            for fk in ('file_path', 'nas_path'):
+                if e.get(fk): still_used.add(e[fk])
+    if new_local:
+        threading.Thread(target=_move_to_nas, args=(show_id, new_local, new_nas), daemon=True).start()
+        for pth in old_paths - still_used:
+            try:
+                if os.path.exists(pth): os.remove(pth)
+            except Exception as _e:
+                print(f"[ShowEdit] could not remove old file {pth}: {_e}", flush=True)
+    wp_updated = _wp_refresh_post_from_entry(entry_copy) if entry_copy.get('wp_post_id') else None
+    print(f"[ShowEdit] {entry_copy.get('show_key')} {show_id} edited (file replaced: {bool(new_local)}, wp refreshed: {wp_updated})", flush=True)
+    return jsonify({'success': True, 'file_replaced': bool(new_local), 'wp_updated': wp_updated,
+                    'show': _show_edit_info(entry_copy, t)})
+
 @app.route('/api/schedule/<show_id>/reschedule', methods=['POST'])
 def api_reschedule_show(show_id):
     """Move an upcoming show to a new broadcast time.
